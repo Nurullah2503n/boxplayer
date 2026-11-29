@@ -206,18 +206,6 @@ fun SekoApp(incoming: String?, onConsumed: () -> Unit) {
         }
     }
 
-    fun addAll(list: List<Channel>): Int {
-        var n = 0
-        list.forEach { c ->
-            if (channels.none { it.url == c.url }) {
-                channels.add(c)
-                n++
-            }
-        }
-        persist()
-        return n
-    }
-
     fun submit(name: String, rawUrl: String) {
         val u = rawUrl.trim()
         if (!(u.startsWith("http://") || u.startsWith("https://") || u.startsWith("rtsp://"))) {
@@ -226,22 +214,31 @@ fun SekoApp(incoming: String?, onConsumed: () -> Unit) {
         }
         scope.launch {
             busy = true
-            var found: List<Channel>? = null
-            val directMedia = Regex("\\.(ts|mp4|mkv|mpd|mp3|aac)(\\?.*)?$", RegexOption.IGNORE_CASE)
-                .containsMatchIn(u)
-            if (u.startsWith("http") && !directMedia) {
-                try {
-                    val text = fetchText(u)
-                    if (text.contains("#EXTINF") && !M3u.isHls(text)) {
-                        val l = M3u.parse(text)
-                        if (l.isNotEmpty()) found = l
-                    }
-                } catch (_: Exception) {
-                }
-            }
             val defaultName = u.substringAfterLast('/').substringBefore('?').ifBlank { u }
-            val added = addAll(found ?: listOf(Channel(name.trim().ifBlank { defaultName }, u)))
-            toast(if (added > 0) "$added kanal eklendi" else "Zaten ekli")
+            val existing = channels.map { it.url }.toHashSet()
+            val toAdd = withContext(Dispatchers.Default) {
+                var found: List<Channel>? = null
+                val directMedia = Regex("\\.(ts|mp4|mkv|mpd|mp3|aac)(\\?.*)?$", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(u)
+                if (u.startsWith("http") && !directMedia) {
+                    try {
+                        val text = fetchText(u)
+                        if (text.contains("#EXTINF") && !M3u.isHls(text)) {
+                            val l = M3u.parse(text)
+                            if (l.isNotEmpty()) found = l
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                val all = found ?: listOf(Channel(name.trim().ifBlank { defaultName }, u))
+                all.distinctBy { it.url }.filter { it.url !in existing }
+            }
+            if (toAdd.isNotEmpty()) {
+                channels.addAll(toAdd)
+                val snapshot = channels.toList()
+                withContext(Dispatchers.IO) { Store.save(ctx, snapshot) }
+            }
+            toast(if (toAdd.isNotEmpty()) "${toAdd.size} kanal eklendi" else "Zaten ekli")
             busy = false
             showAdd = false
         }
@@ -253,10 +250,13 @@ fun SekoApp(incoming: String?, onConsumed: () -> Unit) {
         return
     }
 
-    val visible = channels
-        .filter { query.isBlank() || it.name.contains(query, true) || it.group.contains(query, true) }
-        .sortedByDescending { it.fav }
-
+    val visible by remember {
+        androidx.compose.runtime.derivedStateOf {
+            channels
+                .filter { query.isBlank() || it.name.contains(query, true) || it.group.contains(query, true) }
+                .sortedByDescending { it.fav }
+        }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
