@@ -4,6 +4,7 @@ import android.net.Uri
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -13,7 +14,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -92,7 +95,7 @@ fun ExoPlayerScreen(
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var retryToken by remember { mutableIntStateOf(0) }
     var selectedQuality by remember { mutableStateOf(QUALITY_OPTIONS.first()) }
-    var rewindMinutes by remember { mutableIntStateOf(0) } // 0 = Canli, maks 1440 dk = 24 saat
+    var rewindMinutes by remember { mutableIntStateOf(0) }
     var isBuffering by remember { mutableStateOf(false) }
 
     BackHandler {
@@ -145,13 +148,12 @@ fun ExoPlayerScreen(
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(httpDataSourceFactory)
 
-        // Donma onleme icin genis tamponlama ve otomatik yeniden deneme ayarlari
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000, // minBufferMs
-                60_000, // maxBufferMs
-                2_500,  // bufferForPlaybackMs
-                5_000   // bufferForPlaybackAfterRebufferMs
+                15_000,
+                60_000,
+                2_500,
+                5_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -191,7 +193,6 @@ fun ExoPlayerScreen(
             }
     }
 
-    // Akis takildiginda veya tampon bosaldiginda donmayi onlemek icin otomatik kurtarma
     LaunchedEffect(exoPlayer) {
         var stallTicks = 0
         while (true) {
@@ -234,13 +235,23 @@ fun ExoPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Ust kontrol cubugu: Geri, Favori, Kalite ve 24 Saat Geri Sarma
+        Image(
+            painter = painterResource(id = R.drawable.turk_iptv_logo),
+            contentDescription = "TURK IPTV PLAYER Logo",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(14.dp)
+                .size(64.dp)
+        )
+
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
                 .padding(14.dp)
+                .padding(end = 76.dp)
         ) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -293,7 +304,6 @@ fun ExoPlayerScreen(
                 }
             }
 
-            // Kalite secimi (Otomatik / Manuel)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,

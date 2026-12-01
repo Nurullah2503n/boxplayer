@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,7 +19,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,7 +104,6 @@ fun PlaylistSourceScreen(
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
-    // 0: Katalog, 1: Son İzlenen, 2: Favoriler, 3: Kaynaklar
     var activeSection by remember { mutableIntStateOf(0) }
 
     var sourceName by remember { mutableStateOf("") }
@@ -227,17 +229,30 @@ fun PlaylistSourceScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "TURK IPTV PLAYER",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color(0xFFFFB300)
-            )
-            Text(
-                text = "TV Box • Smart TV • 24s Geri Sarma",
-                style = MaterialTheme.typography.labelLarge,
-                color = Color(0xFFB0BEC5)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.turk_iptv_logo),
+                    contentDescription = "TURK IPTV PLAYER",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(56.dp)
+                )
+                Column {
+                    Text(
+                        text = "TURK IPTV PLAYER",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFFFFB300)
+                    )
+                    Text(
+                        text = "TV Box • Smart TV • 24s Geri Sarma",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color(0xFFB0BEC5)
+                    )
+                }
+            }
         }
 
         Row(

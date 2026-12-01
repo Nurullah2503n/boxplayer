@@ -13,10 +13,10 @@
 
     <application
         android:allowBackup="true"
-        android:banner="@mipmap/ic_launcher"
-        android:icon="@mipmap/ic_launcher"
+        android:banner="@drawable/turk_iptv_logo"
+        android:icon="@drawable/turk_iptv_logo"
         android:label="TURK IPTV PLAYER"
-        android:roundIcon="@mipmap/ic_launcher"
+        android:roundIcon="@drawable/turk_iptv_logo"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">

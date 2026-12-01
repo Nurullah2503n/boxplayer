@@ -107,7 +107,6 @@ object M3uParser {
                         else -> "Kanal"
                     }
 
-                    // Kullanici talebine uygun sekilde eklenen tum yayinlar katalog yapisinda gosterilir
                     result.add(
                         ChannelItem(
                             title = title,
