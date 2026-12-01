@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -130,7 +131,6 @@ fun PlaylistSourceScreen(
         sourceUrlOrInfo: String,
         message: String
     ) {
-        // Yeni liste eklendiginde onceki katalog listesi ve kayitli eski listeler tamamen temizlenir
         channels = emptyList()
         searchQuery = ""
         savedSources = SavedSourcesStore.replaceWithSingleSource(context, sourceLabel, sourceUrlOrInfo)
@@ -172,7 +172,6 @@ fun PlaylistSourceScreen(
         }
     }
 
-    // Uygulama ilk acildiginda varsayilan M3U listesini otomatik yukle
     LaunchedEffect(Unit) {
         loadM3u(DEFAULT_STARTUP_M3U_URL, "Varsayılan Katalog")
         delay(200)
@@ -627,7 +626,7 @@ fun PlaylistSourceScreen(
                                     color = Color(0xFFFFB300)
                                 )
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    items(group.channels, key = { it.url }) { item ->
+                                    itemsIndexed(group.channels, key = { idx, item -> "${group.categoryName}_${idx}_${item.url}" }) { _, item ->
                                         TvFocusableCard(
                                             onClick = { onChannelSelected(item) },
                                             modifier = Modifier

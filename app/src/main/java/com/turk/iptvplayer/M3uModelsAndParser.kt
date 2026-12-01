@@ -65,7 +65,11 @@ object M3uParser {
                 }
                 !line.startsWith("#") && pendingExtinf != null -> {
                     val cleanUrl = line.substringBefore("|").trim()
-                    if (cleanUrl.isEmpty()) {
+                    if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+                        !cleanUrl.startsWith("https://", ignoreCase = true) &&
+                        !cleanUrl.startsWith("rtmp://", ignoreCase = true) &&
+                        !cleanUrl.startsWith("rtsp://", ignoreCase = true)
+                    ) {
                         pendingExtinf = null
                         continue
                     }

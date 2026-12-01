@@ -44,13 +44,6 @@ object SavedSourcesStore {
         return single
     }
 
-    fun clearAll(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .remove(KEY_M3U_LIST)
-            .apply()
-    }
-
     private fun save(context: Context, list: List<SavedM3uSource>) {
         val arr = JSONArray()
         list.forEach { item ->

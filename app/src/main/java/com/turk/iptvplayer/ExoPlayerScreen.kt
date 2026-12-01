@@ -1,7 +1,7 @@
 package com.turk.iptvplayer
 
 import android.net.Uri
-import android.view.SurfaceView
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
@@ -46,8 +46,16 @@ private val QUALITY_OPTIONS = listOf(
     QualityOption("SD 480p", width = 854, height = 480)
 )
 
+private fun isValidPlayableUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return false
+    val uri = Uri.parse(trimmed)
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    return scheme == "http" || scheme == "https" || scheme == "rtmp" || scheme == "rtsp"
+}
+
 private fun buildMediaItemWithMimeHint(url: String): MediaItem {
-    val uri = Uri.parse(url)
+    val uri = Uri.parse(url.trim())
     val lower = url.lowercase()
     val builder = MediaItem.Builder().setUri(uri)
 
@@ -63,15 +71,17 @@ private fun buildMediaItemWithMimeHint(url: String): MediaItem {
 }
 
 private fun buildRewind24hUrl(channel: ChannelItem, minutesBack: Int): String {
+    val baseUrl = channel.url.trim()
     val safeMinutes = minutesBack.coerceIn(0, 1440)
-    if (safeMinutes == 0) return channel.url
+    if (safeMinutes == 0) return baseUrl
 
     val targetEpochSec = (System.currentTimeMillis() / 1000L) - (safeMinutes * 60L)
     val durationSec = safeMinutes * 60L
 
     channel.catchupSource?.let { template ->
-        if (template.isNotBlank()) {
-            return template
+        val cleanTemplate = template.trim()
+        if (cleanTemplate.isNotEmpty() && isValidPlayableUrl(cleanTemplate)) {
+            return cleanTemplate
                 .replace("{timestamp}", targetEpochSec.toString(), ignoreCase = true)
                 .replace("\${timestamp}", targetEpochSec.toString(), ignoreCase = true)
                 .replace("{start}", targetEpochSec.toString(), ignoreCase = true)
@@ -80,8 +90,8 @@ private fun buildRewind24hUrl(channel: ChannelItem, minutesBack: Int): String {
         }
     }
 
-    val separator = if (channel.url.contains("?")) "&" else "?"
-    return "${channel.url}${separator}utc=${targetEpochSec}&lutc=${targetEpochSec}"
+    val separator = if (baseUrl.contains("?")) "&" else "?"
+    return "${baseUrl}${separator}utc=${targetEpochSec}&lutc=${targetEpochSec}"
 }
 
 @OptIn(UnstableApi::class)
@@ -93,12 +103,12 @@ fun ExoPlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var statusBanner by remember { mutableStateOf<String?>(null) }
-    var retryToken by remember { mutableIntStateOf(0) }
-    var selectedQuality by remember { mutableStateOf(QUALITY_OPTIONS.first()) }
-    var rewindMinutes by remember { mutableIntStateOf(0) }
-    var isBuffering by remember { mutableStateOf(false) }
+    var errorText by remember(channel.url) { mutableStateOf<String?>(null) }
+    var statusBanner by remember(channel.url) { mutableStateOf<String?>(null) }
+    var retryToken by remember(channel.url) { mutableIntStateOf(0) }
+    var selectedQuality by remember(channel.url) { mutableStateOf(QUALITY_OPTIONS.first()) }
+    var rewindMinutes by remember(channel.url) { mutableIntStateOf(0) }
+    var isBuffering by remember(channel.url) { mutableStateOf(false) }
     val backButtonFocus = remember { FocusRequester() }
 
     BackHandler {
@@ -140,14 +150,22 @@ fun ExoPlayerScreen(
         trackSelector.parameters = paramsBuilder.build()
     }
 
-    val exoPlayer = remember(effectiveUrl, retryToken) {
+    var activePlayer by remember(channel.url) { mutableStateOf<ExoPlayer?>(null) }
+
+    DisposableEffect(effectiveUrl, retryToken, channel.url) {
+        if (!isValidPlayableUrl(effectiveUrl)) {
+            errorText = "Geçersiz veya bozuk yayın bağlantısı."
+            activePlayer = null
+            return@DisposableEffect onDispose {}
+        }
+
         errorText = null
-        val headers = buildMap {
-            channel.referer?.let { put("Referer", it) }
+        val headers = buildMap<String, String> {
+            channel.referer?.trim()?.takeIf { it.isNotEmpty() }?.let { put("Referer", it) }
         }
 
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(channel.userAgent ?: "VLC/3.0.20 LibVLC/3.0.20")
+            .setUserAgent(channel.userAgent?.trim()?.takeIf { it.isNotEmpty() } ?: "VLC/3.0.20 LibVLC/3.0.20")
             .setDefaultRequestProperties(headers)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(25_000)
@@ -157,60 +175,78 @@ fun ExoPlayerScreen(
             .setDataSourceFactory(httpDataSourceFactory)
 
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                15_000,
-                60_000,
-                2_500,
-                5_000
-            )
+            .setBufferDurationsMs(15_000, 60_000, 2_500, 5_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
+        // Bazi TV Box / Android cihazlarda harici decoder uzantilarinda native crash olusmamasi icin
+        // EXTENSION_RENDERER_MODE_OFF kullanmak cok daha stabildir.
         val renderersFactory = DefaultRenderersFactory(context)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
             .setEnableDecoderFallback(true)
 
-        ExoPlayer.Builder(context)
-            .setRenderersFactory(renderersFactory)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setTrackSelector(trackSelector)
-            .setLoadControl(loadControl)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .build()
-            .apply {
-                setMediaItem(buildMediaItemWithMimeHint(effectiveUrl))
-                playWhenReady = true
-                prepare()
-                addListener(object : Player.Listener {
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        isBuffering = playbackState == Player.STATE_BUFFERING
-                        if (playbackState == Player.STATE_ENDED && rewindMinutes == 0) {
-                            retryToken += 1
+        val player = runCatching {
+            ExoPlayer.Builder(context)
+                .setRenderersFactory(renderersFactory)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .setTrackSelector(trackSelector)
+                .setLoadControl(loadControl)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
+                .build()
+                .apply {
+                    setMediaItem(buildMediaItemWithMimeHint(effectiveUrl))
+                    playWhenReady = true
+                    prepare()
+                    addListener(object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            isBuffering = playbackState == Player.STATE_BUFFERING
+                            if (playbackState == Player.STATE_ENDED && rewindMinutes == 0) {
+                                retryToken += 1
+                            }
                         }
-                    }
 
-                    override fun onPlayerError(error: PlaybackException) {
-                        val detail = error.message?.take(120).orEmpty()
-                        errorText = if (detail.isNotBlank()) {
-                            "Yayın açılamadı (${error.errorCodeName}): $detail"
-                        } else {
-                            "Yayın açılamadı: ${error.errorCodeName}"
+                        override fun onPlayerError(error: PlaybackException) {
+                            val detail = error.message?.take(120).orEmpty()
+                            errorText = if (detail.isNotBlank()) {
+                                "Yayın açılamadı (${error.errorCodeName}): $detail"
+                            } else {
+                                "Yayın açılamadı: ${error.errorCodeName}"
+                            }
                         }
-                    }
-                })
+                    })
+                }
+        }.getOrElse { ex ->
+            errorText = "Oynatıcı başlatılamadı: ${ex.message ?: "Bilinmeyen hata"}"
+            null
+        }
+
+        activePlayer = player
+
+        onDispose {
+            activePlayer = null
+            player?.let { p ->
+                runCatching {
+                    p.stop()
+                    p.release()
+                }
             }
+        }
     }
 
-    LaunchedEffect(exoPlayer) {
+    LaunchedEffect(activePlayer) {
+        val currentPlayer = activePlayer ?: return@LaunchedEffect
         var stallTicks = 0
         while (true) {
             delay(3_000L)
-            if (exoPlayer.playbackState == Player.STATE_BUFFERING) {
+            val state = runCatching { currentPlayer.playbackState }.getOrDefault(Player.STATE_IDLE)
+            if (state == Player.STATE_BUFFERING) {
                 stallTicks += 1
                 if (stallTicks >= 4) {
                     statusBanner = "Donma önleme: Akış tazeleniyor..."
-                    exoPlayer.prepare()
-                    exoPlayer.play()
+                    runCatching {
+                        currentPlayer.prepare()
+                        currentPlayer.play()
+                    }
                     stallTicks = 0
                 }
             } else {
@@ -219,28 +255,28 @@ fun ExoPlayerScreen(
         }
     }
 
-    DisposableEffect(exoPlayer) {
-        onDispose {
-            exoPlayer.release()
-        }
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = true
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    (videoSurfaceView as? SurfaceView)?.holder?.setFormat(android.graphics.PixelFormat.RGBA_8888)
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        if (activePlayer != null) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = true
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                },
+                update = { playerView ->
+                    playerView.player = activePlayer
+                },
+                onRelease = { playerView ->
+                    playerView.player = null
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         Image(
             painter = painterResource(id = R.drawable.turk_iptv_logo),
