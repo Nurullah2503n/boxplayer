@@ -73,7 +73,6 @@ private fun buildMediaItemCandidate(url: String, attemptMode: Int): MediaItem {
             lower.endsWith(".webm") -> builder.setMimeType(MimeTypes.VIDEO_WEBM)
         }
     } else if (attemptMode == 1) {
-        // Bazi IPTV sunucularinda uzantisiz veya yonlendirmeli canli yayinlar HLS (m3u8) olarak gelir
         builder.setMimeType(MimeTypes.APPLICATION_M3U8)
     }
 
@@ -193,8 +192,6 @@ fun ExoPlayerScreen(
             .setReadTimeoutMs(25_000)
             .setAllowCrossProtocolRedirects(true)
 
-        // Bozuk/eksik PAT/PMT baslikli MPEG-TS akislarinda tarama penceresini genisleterek
-        // PARSING_CONTAINER_UNSUPPORTED hatalarini azaltir.
         val extractorsFactory = DefaultExtractorsFactory()
             .setTsExtractorFlags(TsExtractor.FLAG_ALLOW_NON_IDR_KEYFRAMES)
             .setTsExtractorTimestampSearchBytes(1_500_000)

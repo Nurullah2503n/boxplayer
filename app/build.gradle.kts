@@ -11,8 +11,8 @@ android {
         applicationId = "com.turk.iptvplayer"
         minSdk = 24
         targetSdk = 34
-        versionCode = 9
-        versionName = "9.0.0"
+        versionCode = 10
+        versionName = "10.0.0"
     }
 
     buildTypes {
