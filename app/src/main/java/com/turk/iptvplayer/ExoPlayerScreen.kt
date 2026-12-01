@@ -36,6 +36,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
@@ -56,17 +58,23 @@ private fun isValidPlayableUrl(rawUrl: String): Boolean {
     return scheme == "http" || scheme == "https" || scheme == "rtmp" || scheme == "rtsp"
 }
 
-private fun buildMediaItemWithMimeHint(url: String): MediaItem {
-    val uri = Uri.parse(url.trim())
-    val lower = url.lowercase()
+private fun buildMediaItemCandidate(url: String, attemptMode: Int): MediaItem {
+    val cleanUrl = url.trim()
+    val uri = Uri.parse(cleanUrl)
+    val lower = cleanUrl.lowercase()
     val builder = MediaItem.Builder().setUri(uri)
 
-    when {
-        lower.contains(".m3u8") -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
-        lower.contains(".mpd") -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
-        lower.endsWith(".mp4") -> builder.setMimeType(MimeTypes.APPLICATION_MP4)
-        lower.endsWith(".mkv") -> builder.setMimeType(MimeTypes.APPLICATION_MATROSKA)
-        lower.endsWith(".webm") -> builder.setMimeType(MimeTypes.VIDEO_WEBM)
+    if (attemptMode == 0) {
+        when {
+            lower.contains(".m3u8") -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            lower.contains(".mpd") -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
+            lower.endsWith(".mp4") -> builder.setMimeType(MimeTypes.APPLICATION_MP4)
+            lower.endsWith(".mkv") -> builder.setMimeType(MimeTypes.APPLICATION_MATROSKA)
+            lower.endsWith(".webm") -> builder.setMimeType(MimeTypes.VIDEO_WEBM)
+        }
+    } else if (attemptMode == 1) {
+        // Bazi IPTV sunucularinda uzantisiz veya yonlendirmeli canli yayinlar HLS (m3u8) olarak gelir
+        builder.setMimeType(MimeTypes.APPLICATION_M3U8)
     }
 
     return builder.build()
@@ -108,6 +116,7 @@ fun ExoPlayerScreen(
     var errorText by remember(channel.url) { mutableStateOf<String?>(null) }
     var statusBanner by remember(channel.url) { mutableStateOf<String?>(null) }
     var retryToken by remember(channel.url) { mutableIntStateOf(0) }
+    var mimeFallbackMode by remember(channel.url) { mutableIntStateOf(0) }
     var selectedQuality by remember(channel.url) { mutableStateOf(QUALITY_OPTIONS.first()) }
     var rewindMinutes by remember(channel.url) { mutableIntStateOf(0) }
     var isBuffering by remember(channel.url) { mutableStateOf(false) }
@@ -127,6 +136,10 @@ fun ExoPlayerScreen(
     LaunchedEffect(Unit) {
         delay(150)
         runCatching { backButtonFocus.requestFocus() }
+    }
+
+    LaunchedEffect(channel.url) {
+        mimeFallbackMode = 0
     }
 
     val effectiveUrl = remember(channel.url, channel.catchupSource, rewindMinutes) {
@@ -161,7 +174,7 @@ fun ExoPlayerScreen(
 
     var activePlayer by remember(channel.url) { mutableStateOf<ExoPlayer?>(null) }
 
-    DisposableEffect(effectiveUrl, retryToken, channel.url, hasWakeLockPermission) {
+    DisposableEffect(effectiveUrl, retryToken, mimeFallbackMode, channel.url, hasWakeLockPermission) {
         if (!isValidPlayableUrl(effectiveUrl)) {
             errorText = "Geçersiz veya bozuk yayın bağlantısı."
             activePlayer = null
@@ -180,7 +193,13 @@ fun ExoPlayerScreen(
             .setReadTimeoutMs(25_000)
             .setAllowCrossProtocolRedirects(true)
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+        // Bozuk/eksik PAT/PMT baslikli MPEG-TS akislarinda tarama penceresini genisleterek
+        // PARSING_CONTAINER_UNSUPPORTED hatalarini azaltir.
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setTsExtractorFlags(TsExtractor.FLAG_ALLOW_NON_IDR_KEYFRAMES)
+            .setTsExtractorTimestampSearchBytes(1_500_000)
+
+        val mediaSourceFactory = DefaultMediaSourceFactory(context, extractorsFactory)
             .setDataSourceFactory(httpDataSourceFactory)
 
         val loadControl = DefaultLoadControl.Builder()
@@ -194,6 +213,40 @@ fun ExoPlayerScreen(
 
         val wakeModeToUse = if (hasWakeLockPermission) C.WAKE_MODE_NETWORK else C.WAKE_MODE_NONE
 
+        fun attachPlayerListeners(targetPlayer: ExoPlayer) {
+            targetPlayer.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    isBuffering = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_ENDED && rewindMinutes == 0) {
+                        retryToken += 1
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    val isContainerError = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        error.errorCodeName.contains("CONTAINER", ignoreCase = true)
+
+                    if (isContainerError && mimeFallbackMode < 2) {
+                        val nextMode = mimeFallbackMode + 1
+                        statusBanner = if (nextMode == 1) {
+                            "Kapsayıcı uyarlanıyor: HLS (m3u8) olarak deneniyor..."
+                        } else {
+                            "Kapsayıcı uyarlanıyor: Otomatik format algılama deneniyor..."
+                        }
+                        mimeFallbackMode = nextMode
+                        return
+                    }
+
+                    val detail = error.message?.take(120).orEmpty()
+                    errorText = if (detail.isNotBlank()) {
+                        "Yayın açılamadı (${error.errorCodeName}): $detail"
+                    } else {
+                        "Yayın açılamadı: ${error.errorCodeName}"
+                    }
+                }
+            })
+        }
+
         val player = runCatching {
             ExoPlayer.Builder(context)
                 .setRenderersFactory(renderersFactory)
@@ -203,26 +256,10 @@ fun ExoPlayerScreen(
                 .setWakeMode(wakeModeToUse)
                 .build()
                 .apply {
-                    setMediaItem(buildMediaItemWithMimeHint(effectiveUrl))
+                    setMediaItem(buildMediaItemCandidate(effectiveUrl, mimeFallbackMode))
                     playWhenReady = true
                     prepare()
-                    addListener(object : Player.Listener {
-                        override fun onPlaybackStateChanged(playbackState: Int) {
-                            isBuffering = playbackState == Player.STATE_BUFFERING
-                            if (playbackState == Player.STATE_ENDED && rewindMinutes == 0) {
-                                retryToken += 1
-                            }
-                        }
-
-                        override fun onPlayerError(error: PlaybackException) {
-                            val detail = error.message?.take(120).orEmpty()
-                            errorText = if (detail.isNotBlank()) {
-                                "Yayın açılamadı (${error.errorCodeName}): $detail"
-                            } else {
-                                "Yayın açılamadı: ${error.errorCodeName}"
-                            }
-                        }
-                    })
+                    attachPlayerListeners(this)
                 }
         }.recoverCatching {
             ExoPlayer.Builder(context)
@@ -233,26 +270,10 @@ fun ExoPlayerScreen(
                 .setWakeMode(C.WAKE_MODE_NONE)
                 .build()
                 .apply {
-                    setMediaItem(buildMediaItemWithMimeHint(effectiveUrl))
+                    setMediaItem(buildMediaItemCandidate(effectiveUrl, mimeFallbackMode))
                     playWhenReady = true
                     prepare()
-                    addListener(object : Player.Listener {
-                        override fun onPlaybackStateChanged(playbackState: Int) {
-                            isBuffering = playbackState == Player.STATE_BUFFERING
-                            if (playbackState == Player.STATE_ENDED && rewindMinutes == 0) {
-                                retryToken += 1
-                            }
-                        }
-
-                        override fun onPlayerError(error: PlaybackException) {
-                            val detail = error.message?.take(120).orEmpty()
-                            errorText = if (detail.isNotBlank()) {
-                                "Yayın açılamadı (${error.errorCodeName}): $detail"
-                            } else {
-                                "Yayın açılamadı: ${error.errorCodeName}"
-                            }
-                        }
-                    })
+                    attachPlayerListeners(this)
                 }
         }.getOrElse { ex ->
             errorText = "Oynatıcı başlatılamadı: ${ex.message ?: "Bilinmeyen hata"}"
@@ -437,7 +458,10 @@ fun ExoPlayerScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TvFocusableButton(
                         text = "Tekrar Dene",
-                        onClick = { retryToken += 1 },
+                        onClick = {
+                            mimeFallbackMode = 0
+                            retryToken += 1
+                        },
                         isPrimary = true
                     )
                     TvFocusableButton(
