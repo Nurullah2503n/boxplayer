@@ -1,0 +1,359 @@
+package com.turk.iptvplayer
+
+import android.net.Uri
+import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+
+private val QUALITY_OPTIONS = listOf(
+    QualityOption("Otomatik (En Yüksek)", isAuto = true),
+    QualityOption("4K / 2160p HD+", width = 3840, height = 2160),
+    QualityOption("Full HD 1080p", width = 1920, height = 1080),
+    QualityOption("HD 720p", width = 1280, height = 720),
+    QualityOption("SD 480p", width = 854, height = 480)
+)
+
+private fun buildMediaItemWithMimeHint(url: String): MediaItem {
+    val uri = Uri.parse(url)
+    val lower = url.lowercase()
+    val builder = MediaItem.Builder().setUri(uri)
+
+    when {
+        lower.contains(".m3u8") -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        lower.contains(".mpd") -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
+        lower.endsWith(".mp4") -> builder.setMimeType(MimeTypes.APPLICATION_MP4)
+        lower.endsWith(".mkv") -> builder.setMimeType(MimeTypes.APPLICATION_MATROSKA)
+        lower.endsWith(".webm") -> builder.setMimeType(MimeTypes.VIDEO_WEBM)
+    }
+
+    return builder.build()
+}
+
+private fun buildRewind24hUrl(channel: ChannelItem, minutesBack: Int): String {
+    val safeMinutes = minutesBack.coerceIn(0, 1440)
+    if (safeMinutes == 0) return channel.url
+
+    val targetEpochSec = (System.currentTimeMillis() / 1000L) - (safeMinutes * 60L)
+    val durationSec = safeMinutes * 60L
+
+    channel.catchupSource?.let { template ->
+        if (template.isNotBlank()) {
+            return template
+                .replace("{timestamp}", targetEpochSec.toString(), ignoreCase = true)
+                .replace("\${timestamp}", targetEpochSec.toString(), ignoreCase = true)
+                .replace("{start}", targetEpochSec.toString(), ignoreCase = true)
+                .replace("{duration}", durationSec.toString(), ignoreCase = true)
+                .replace("{offset}", durationSec.toString(), ignoreCase = true)
+        }
+    }
+
+    val separator = if (channel.url.contains("?")) "&" else "?"
+    return "${channel.url}${separator}utc=${targetEpochSec}&lutc=${targetEpochSec}"
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+fun ExoPlayerScreen(
+    channel: ChannelItem,
+    isFavorite: Boolean,
+    onToggleFavorite: (ChannelItem) -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+    var retryToken by remember { mutableIntStateOf(0) }
+    var selectedQuality by remember { mutableStateOf(QUALITY_OPTIONS.first()) }
+    var rewindMinutes by remember { mutableIntStateOf(0) } // 0 = Canli, maks 1440 dk = 24 saat
+    var isBuffering by remember { mutableStateOf(false) }
+
+    BackHandler {
+        onBack()
+    }
+
+    val effectiveUrl = remember(channel.url, channel.catchupSource, rewindMinutes) {
+        buildRewind24hUrl(channel, rewindMinutes)
+    }
+
+    val trackSelector = remember(channel.url) {
+        DefaultTrackSelector(context).apply {
+            parameters = parameters.buildUpon()
+                .setForceHighestSupportedBitrate(true)
+                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .build()
+        }
+    }
+
+    LaunchedEffect(selectedQuality, trackSelector) {
+        val paramsBuilder = trackSelector.parameters.buildUpon()
+        if (selectedQuality.isAuto) {
+            paramsBuilder
+                .clearVideoSizeConstraints()
+                .setForceHighestSupportedBitrate(true)
+            statusBanner = "Kalite: Otomatik (En Yüksek Kalite)"
+        } else {
+            paramsBuilder
+                .setForceHighestSupportedBitrate(false)
+                .setMaxVideoSize(selectedQuality.width, selectedQuality.height)
+            statusBanner = "Kalite Manuel Seçildi: ${selectedQuality.label}"
+        }
+        trackSelector.parameters = paramsBuilder.build()
+    }
+
+    val exoPlayer = remember(effectiveUrl, retryToken) {
+        errorText = null
+        val headers = buildMap {
+            channel.referer?.let { put("Referer", it) }
+        }
+
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(channel.userAgent ?: "VLC/3.0.20 LibVLC/3.0.20")
+            .setDefaultRequestProperties(headers)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(25_000)
+            .setAllowCrossProtocolRedirects(true)
+
+        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(httpDataSourceFactory)
+
+        // Donma onleme icin genis tamponlama ve otomatik yeniden deneme ayarlari
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                60_000, // maxBufferMs
+                2_500,  // bufferForPlaybackMs
+                5_000   // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
+
+        ExoPlayer.Builder(context)
+            .setRenderersFactory(renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+            .apply {
+                setMediaItem(buildMediaItemWithMimeHint(effectiveUrl))
+                playWhenReady = true
+                prepare()
+                addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        isBuffering = playbackState == Player.STATE_BUFFERING
+                        if (playbackState == Player.STATE_ENDED && rewindMinutes == 0) {
+                            retryToken += 1
+                        }
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        val detail = error.message?.take(120).orEmpty()
+                        errorText = if (detail.isNotBlank()) {
+                            "Yayın açılamadı (${error.errorCodeName}): $detail"
+                        } else {
+                            "Yayın açılamadı: ${error.errorCodeName}"
+                        }
+                    }
+                })
+            }
+    }
+
+    // Akis takildiginda veya tampon bosaldiginda donmayi onlemek icin otomatik kurtarma
+    LaunchedEffect(exoPlayer) {
+        var stallTicks = 0
+        while (true) {
+            delay(3_000L)
+            if (exoPlayer.playbackState == Player.STATE_BUFFERING) {
+                stallTicks += 1
+                if (stallTicks >= 4) {
+                    statusBanner = "Donma önleme: Akış tazeleniyor..."
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                    stallTicks = 0
+                }
+            } else {
+                stallTicks = 0
+            }
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            exoPlayer.release()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = true
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    (videoSurfaceView as? SurfaceView)?.holder?.setFormat(android.graphics.PixelFormat.RGBA_8888)
+                    requestFocus()
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Ust kontrol cubugu: Geri, Favori, Kalite ve 24 Saat Geri Sarma
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .padding(14.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
+                TvFocusableButton(
+                    text = "◀ Katalog",
+                    onClick = onBack,
+                    isPrimary = false
+                )
+                TvFocusableButton(
+                    text = if (isFavorite) "★ Favoride" else "☆ Favori Ekle",
+                    onClick = { onToggleFavorite(channel) },
+                    isPrimary = isFavorite
+                )
+                TvFocusableButton(
+                    text = "-15 dk",
+                    onClick = {
+                        rewindMinutes = (rewindMinutes + 15).coerceAtMost(1440)
+                        statusBanner = "Geri Sarma: ${rewindMinutes / 60}s ${rewindMinutes % 60}dk"
+                    },
+                    isPrimary = false
+                )
+                TvFocusableButton(
+                    text = "-1 Saat",
+                    onClick = {
+                        rewindMinutes = (rewindMinutes + 60).coerceAtMost(1440)
+                        statusBanner = "Geri Sarma: ${rewindMinutes / 60}s ${rewindMinutes % 60}dk"
+                    },
+                    isPrimary = false
+                )
+                TvFocusableButton(
+                    text = "-24 Saat",
+                    onClick = {
+                        rewindMinutes = 1440
+                        statusBanner = "24 Saat Geri Sarıldı"
+                    },
+                    isPrimary = rewindMinutes >= 1440
+                )
+                if (rewindMinutes > 0) {
+                    TvFocusableButton(
+                        text = "Canlıya Dön",
+                        onClick = {
+                            rewindMinutes = 0
+                            statusBanner = "Canlı Yayına Dönüldü"
+                        },
+                        isPrimary = true
+                    )
+                }
+            }
+
+            // Kalite secimi (Otomatik / Manuel)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
+                QUALITY_OPTIONS.forEach { option ->
+                    val active = selectedQuality.label == option.label
+                    TvFocusableButton(
+                        text = option.label,
+                        onClick = { selectedQuality = option },
+                        isPrimary = active
+                    )
+                }
+            }
+
+            if (isBuffering || statusBanner != null) {
+                val infoText = buildString {
+                    if (isBuffering) append("Yayın tamponlanıyor (Donma Önleme Aktif)")
+                    statusBanner?.let {
+                        if (isNotEmpty()) append(" • ")
+                        append(it)
+                    }
+                }
+                Text(
+                    text = infoText,
+                    color = Color(0xFFFFE082),
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .background(Color(0xB30F172A))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        errorText?.let { msg ->
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Color(0xE62B0B0B))
+                    .padding(20.dp)
+            ) {
+                Text(
+                    text = msg,
+                    color = Color.White
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvFocusableButton(
+                        text = "Tekrar Dene",
+                        onClick = { retryToken += 1 },
+                        isPrimary = true
+                    )
+                    TvFocusableButton(
+                        text = "Kataloga Dön",
+                        onClick = onBack,
+                        isPrimary = false
+                    )
+                }
+            }
+        }
+    }
+}
