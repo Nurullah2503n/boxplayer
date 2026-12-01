@@ -1,7 +1,8 @@
 package com.turk.iptvplayer
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
-import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
@@ -22,6 +23,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -111,6 +113,13 @@ fun ExoPlayerScreen(
     var isBuffering by remember(channel.url) { mutableStateOf(false) }
     val backButtonFocus = remember { FocusRequester() }
 
+    val hasWakeLockPermission = remember(context) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WAKE_LOCK
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     BackHandler {
         onBack()
     }
@@ -152,7 +161,7 @@ fun ExoPlayerScreen(
 
     var activePlayer by remember(channel.url) { mutableStateOf<ExoPlayer?>(null) }
 
-    DisposableEffect(effectiveUrl, retryToken, channel.url) {
+    DisposableEffect(effectiveUrl, retryToken, channel.url, hasWakeLockPermission) {
         if (!isValidPlayableUrl(effectiveUrl)) {
             errorText = "Geçersiz veya bozuk yayın bağlantısı."
             activePlayer = null
@@ -179,11 +188,11 @@ fun ExoPlayerScreen(
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        // Bazi TV Box / Android cihazlarda harici decoder uzantilarinda native crash olusmamasi icin
-        // EXTENSION_RENDERER_MODE_OFF kullanmak cok daha stabildir.
         val renderersFactory = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
             .setEnableDecoderFallback(true)
+
+        val wakeModeToUse = if (hasWakeLockPermission) C.WAKE_MODE_NETWORK else C.WAKE_MODE_NONE
 
         val player = runCatching {
             ExoPlayer.Builder(context)
@@ -191,7 +200,37 @@ fun ExoPlayerScreen(
                 .setMediaSourceFactory(mediaSourceFactory)
                 .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
-                .setWakeMode(C.WAKE_MODE_NETWORK)
+                .setWakeMode(wakeModeToUse)
+                .build()
+                .apply {
+                    setMediaItem(buildMediaItemWithMimeHint(effectiveUrl))
+                    playWhenReady = true
+                    prepare()
+                    addListener(object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            isBuffering = playbackState == Player.STATE_BUFFERING
+                            if (playbackState == Player.STATE_ENDED && rewindMinutes == 0) {
+                                retryToken += 1
+                            }
+                        }
+
+                        override fun onPlayerError(error: PlaybackException) {
+                            val detail = error.message?.take(120).orEmpty()
+                            errorText = if (detail.isNotBlank()) {
+                                "Yayın açılamadı (${error.errorCodeName}): $detail"
+                            } else {
+                                "Yayın açılamadı: ${error.errorCodeName}"
+                            }
+                        }
+                    })
+                }
+        }.recoverCatching {
+            ExoPlayer.Builder(context)
+                .setRenderersFactory(renderersFactory)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .setTrackSelector(trackSelector)
+                .setLoadControl(loadControl)
+                .setWakeMode(C.WAKE_MODE_NONE)
                 .build()
                 .apply {
                     setMediaItem(buildMediaItemWithMimeHint(effectiveUrl))
