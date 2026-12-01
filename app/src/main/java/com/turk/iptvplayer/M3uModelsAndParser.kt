@@ -1,5 +1,7 @@
 package com.turk.iptvplayer
 
+const val DEFAULT_STARTUP_M3U_URL = "https://tv-list.serlanhocamtekno2023.workers.dev/"
+
 data class ChannelItem(
     val title: String,
     val url: String,

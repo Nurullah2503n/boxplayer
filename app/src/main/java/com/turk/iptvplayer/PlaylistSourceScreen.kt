@@ -17,6 +17,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -26,10 +28,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val PREFS_NAME = "turk_iptv_player_prefs"
-private const val KEY_LAST_M3U_URL = "last_m3u_url"
+private const val KEY_ACTIVE_M3U_URL = "active_m3u_url"
 private const val KEY_XT_SERVER = "xt_server"
 private const val KEY_XT_USER = "xt_user"
 private const val KEY_XT_PASS = "xt_pass"
@@ -103,11 +106,12 @@ fun PlaylistSourceScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    val initialTabFocus = remember { FocusRequester() }
 
     var activeSection by remember { mutableIntStateOf(0) }
 
-    var sourceName by remember { mutableStateOf("") }
-    var m3uUrl by remember { mutableStateOf(prefs.getString(KEY_LAST_M3U_URL, "") ?: "") }
+    var sourceName by remember { mutableStateOf("Varsayılan Katalog") }
+    var m3uUrl by remember { mutableStateOf(DEFAULT_STARTUP_M3U_URL) }
     var savedSources by remember { mutableStateOf(SavedSourcesStore.getAll(context)) }
     var selectedFileName by remember { mutableStateOf<String?>(null) }
 
@@ -119,6 +123,61 @@ fun PlaylistSourceScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    fun replaceCatalogWith(
+        newChannels: List<ChannelItem>,
+        sourceLabel: String,
+        sourceUrlOrInfo: String,
+        message: String
+    ) {
+        // Yeni liste eklendiginde onceki katalog listesi ve kayitli eski listeler tamamen temizlenir
+        channels = emptyList()
+        searchQuery = ""
+        savedSources = SavedSourcesStore.replaceWithSingleSource(context, sourceLabel, sourceUrlOrInfo)
+        prefs.edit().putString(KEY_ACTIVE_M3U_URL, sourceUrlOrInfo).apply()
+        channels = newChannels
+        statusMessage = message
+        activeSection = 0
+    }
+
+    fun loadM3u(targetUrl: String, label: String? = null) {
+        val trimmed = targetUrl.trim().ifEmpty { DEFAULT_STARTUP_M3U_URL }
+        val resolvedLabel = (label ?: sourceName).trim().ifEmpty {
+            if (trimmed.equals(DEFAULT_STARTUP_M3U_URL, ignoreCase = true)) {
+                "Varsayılan Katalog"
+            } else {
+                "Yeni M3U Listesi"
+            }
+        }
+
+        scope.launch {
+            isLoading = true
+            statusMessage = null
+            selectedFileName = null
+
+            M3uSourceLoader.loadFromUrl(trimmed)
+                .onSuccess { parsed ->
+                    replaceCatalogWith(
+                        newChannels = parsed,
+                        sourceLabel = resolvedLabel,
+                        sourceUrlOrInfo = trimmed,
+                        message = "Önceki liste temizlendi • ${parsed.size} yayın Katalog bölümüne yüklendi."
+                    )
+                }
+                .onFailure { err ->
+                    channels = emptyList()
+                    statusMessage = err.message ?: "Liste yüklenemedi."
+                }
+            isLoading = false
+        }
+    }
+
+    // Uygulama ilk acildiginda varsayilan M3U listesini otomatik yukle
+    LaunchedEffect(Unit) {
+        loadM3u(DEFAULT_STARTUP_M3U_URL, "Varsayılan Katalog")
+        delay(200)
+        runCatching { initialTabFocus.requestFocus() }
+    }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -135,41 +194,21 @@ fun PlaylistSourceScreen(
         scope.launch {
             isLoading = true
             statusMessage = null
-            selectedFileName = uri.lastPathSegment ?: "M3U Dosyası"
+            val fileLabel = uri.lastPathSegment ?: "M3U Dosyası"
+            selectedFileName = fileLabel
 
             M3uSourceLoader.loadFromUri(context, uri)
                 .onSuccess { parsed ->
-                    channels = parsed
-                    statusMessage = "${parsed.size} yayın Katalog bölümüne eklendi."
-                    activeSection = 0
+                    replaceCatalogWith(
+                        newChannels = parsed,
+                        sourceLabel = fileLabel,
+                        sourceUrlOrInfo = uri.toString(),
+                        message = "Önceki liste temizlendi • ${parsed.size} yayın dosyadan Kataloga eklendi."
+                    )
                 }
                 .onFailure { err ->
                     channels = emptyList()
                     statusMessage = err.message ?: "Dosya okunamadı."
-                }
-            isLoading = false
-        }
-    }
-
-    fun loadM3u(targetUrl: String, label: String? = null) {
-        val trimmed = targetUrl.trim()
-        prefs.edit().putString(KEY_LAST_M3U_URL, trimmed).apply()
-        savedSources = SavedSourcesStore.addOrUpdate(context, label ?: sourceName, trimmed)
-
-        scope.launch {
-            isLoading = true
-            statusMessage = null
-            selectedFileName = null
-
-            M3uSourceLoader.loadFromUrl(trimmed)
-                .onSuccess { parsed ->
-                    channels = parsed
-                    statusMessage = "${parsed.size} yayın Katalog bölümüne eklendi."
-                    activeSection = 0
-                }
-                .onFailure { err ->
-                    channels = emptyList()
-                    statusMessage = err.message ?: "Liste yüklenemedi."
                 }
             isLoading = false
         }
@@ -193,9 +232,12 @@ fun PlaylistSourceScreen(
 
             XtreamClient.loadLiveChannels(srv, usr, pwd)
                 .onSuccess { parsed ->
-                    channels = parsed
-                    statusMessage = "${parsed.size} Xtream yayını Katalog bölümüne eklendi."
-                    activeSection = 0
+                    replaceCatalogWith(
+                        newChannels = parsed,
+                        sourceLabel = "Xtream: $usr",
+                        sourceUrlOrInfo = "$srv ($usr)",
+                        message = "Önceki liste temizlendi • ${parsed.size} Xtream yayını Kataloga eklendi."
+                    )
                 }
                 .onFailure { err ->
                     channels = emptyList()
@@ -247,7 +289,7 @@ fun PlaylistSourceScreen(
                         color = Color(0xFFFFB300)
                     )
                     Text(
-                        text = "TV Box • Smart TV • 24s Geri Sarma",
+                        text = "TV Box • Smart TV • Android Telefon • Kumanda Uyumlu",
                         style = MaterialTheme.typography.labelLarge,
                         color = Color(0xFFB0BEC5)
                     )
@@ -263,7 +305,9 @@ fun PlaylistSourceScreen(
                 text = "Katalog (${channels.size})",
                 onClick = { activeSection = 0 },
                 isPrimary = activeSection == 0,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(initialTabFocus)
             )
             TvFocusableButton(
                 text = "Son İzlenen (${recentWatched.size})",
@@ -442,7 +486,7 @@ fun PlaylistSourceScreen(
                     OutlinedTextField(
                         value = sourceName,
                         onValueChange = { sourceName = it },
-                        label = { Text("Katalog / Liste Adı (İsteğe bağlı)") },
+                        label = { Text("Yeni Liste Adı (İsteğe bağlı)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -450,7 +494,7 @@ fun PlaylistSourceScreen(
                     OutlinedTextField(
                         value = m3uUrl,
                         onValueChange = { m3uUrl = it },
-                        label = { Text("M3U / M3U8 Sunucu URL") },
+                        label = { Text("Yeni M3U / M3U8 Sunucu URL") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -460,7 +504,7 @@ fun PlaylistSourceScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         TvFocusableButton(
-                            text = "Kataloga Yükle",
+                            text = "Eski Listeyi Sil ve Yükle",
                             onClick = { loadM3u(m3uUrl) },
                             enabled = !isLoading,
                             isPrimary = true,
@@ -488,7 +532,7 @@ fun PlaylistSourceScreen(
 
                     if (savedSources.isNotEmpty()) {
                         Text(
-                            text = "Kayıtlı Katalog Listeleri",
+                            text = "Aktif Katalog Kaynağı",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -500,7 +544,7 @@ fun PlaylistSourceScreen(
                                         sourceName = src.name
                                         loadM3u(src.url, src.name)
                                     },
-                                    modifier = Modifier.width(240.dp)
+                                    modifier = Modifier.width(280.dp)
                                 ) {
                                     Column(modifier = Modifier.padding(14.dp)) {
                                         Text(
@@ -547,7 +591,7 @@ fun PlaylistSourceScreen(
                     )
 
                     TvFocusableButton(
-                        text = "Xtream Bağlan ve Kataloga Aktar",
+                        text = "Eski Listeyi Sil ve Xtream Yükle",
                         onClick = { loadXtream() },
                         enabled = !isLoading,
                         isPrimary = true,
@@ -566,7 +610,7 @@ fun PlaylistSourceScreen(
             else -> {
                 if (catalogGroups.isEmpty()) {
                     Text(
-                        text = "Katalog henüz boş. Kaynaklar sekmesinden M3U sunucu, dosya veya Xtream ile yayın ekleyebilirsin.",
+                        text = "Katalog yükleniyor veya boş. Kaynaklar sekmesinden yeni bir liste ekleyebilirsin.",
                         color = Color(0xFF90A4AE)
                     )
                 } else {

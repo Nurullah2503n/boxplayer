@@ -13,6 +13,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -97,9 +99,15 @@ fun ExoPlayerScreen(
     var selectedQuality by remember { mutableStateOf(QUALITY_OPTIONS.first()) }
     var rewindMinutes by remember { mutableIntStateOf(0) }
     var isBuffering by remember { mutableStateOf(false) }
+    val backButtonFocus = remember { FocusRequester() }
 
     BackHandler {
         onBack()
+    }
+
+    LaunchedEffect(Unit) {
+        delay(150)
+        runCatching { backButtonFocus.requestFocus() }
     }
 
     val effectiveUrl = remember(channel.url, channel.catchupSource, rewindMinutes) {
@@ -229,7 +237,6 @@ fun ExoPlayerScreen(
                     useController = true
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     (videoSurfaceView as? SurfaceView)?.holder?.setFormat(android.graphics.PixelFormat.RGBA_8888)
-                    requestFocus()
                 }
             },
             modifier = Modifier.fillMaxSize()
@@ -261,7 +268,8 @@ fun ExoPlayerScreen(
                 TvFocusableButton(
                     text = "◀ Katalog",
                     onClick = onBack,
-                    isPrimary = false
+                    isPrimary = false,
+                    modifier = Modifier.focusRequester(backButtonFocus)
                 )
                 TvFocusableButton(
                     text = if (isFavorite) "★ Favoride" else "☆ Favori Ekle",

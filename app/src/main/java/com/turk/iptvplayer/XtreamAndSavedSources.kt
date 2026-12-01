@@ -35,17 +35,20 @@ object SavedSourcesStore {
         }.getOrDefault(emptyList())
     }
 
-    fun addOrUpdate(context: Context, name: String, url: String): List<SavedM3uSource> {
+    fun replaceWithSingleSource(context: Context, name: String, url: String): List<SavedM3uSource> {
         val cleanUrl = url.trim()
-        if (cleanUrl.isEmpty()) return getAll(context)
-        val cleanName = name.trim().ifEmpty { cleanUrl }
+        if (cleanUrl.isEmpty()) return emptyList()
+        val cleanName = name.trim().ifEmpty { "Aktif Katalog Listesi" }
+        val single = listOf(SavedM3uSource(name = cleanName, url = cleanUrl))
+        save(context, single)
+        return single
+    }
 
-        val current = getAll(context)
-            .filterNot { it.url.equals(cleanUrl, ignoreCase = true) }
-            .toMutableList()
-        current.add(0, SavedM3uSource(name = cleanName, url = cleanUrl))
-        save(context, current)
-        return current
+    fun clearAll(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_M3U_LIST)
+            .apply()
     }
 
     private fun save(context: Context, list: List<SavedM3uSource>) {
