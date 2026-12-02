@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "TURK IPTV PLAYER"
+rootProject.name = "TurkIPTVPlayer2027"
 include(":app")
