@@ -17,12 +17,15 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+          cache: 'gradle'
 
       - name: Gradle Kur ve APK Derle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-      - run: gradle assembleDebug
+
+      - name: Debug APK Olustur
+        run: gradle assembleDebug --stacktrace
 
       - name: APK Dosyasini Yayinla
         uses: actions/upload-artifact@v4
