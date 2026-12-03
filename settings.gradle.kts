@@ -12,6 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-
-rootProject.name = "TurkIPTVPlayer2027"
+rootProject.name = "SH-TV-PLAYER"
 include(":app")
